@@ -1,0 +1,54 @@
+{
+ "sha256": "a8a5810642d7ce37e5b6ac79cdf1ac3a7db170a630d4e2f1c6b0c02cb89308a0",
+ "size": 264756027,
+ "parts": [
+  {
+   "name": "model.onnx.part00",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part01",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part02",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part03",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part04",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part05",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part06",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part07",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part08",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part09",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part10",
+   "size": 24000000
+  },
+  {
+   "name": "model.onnx.part11",
+   "size": 756027
+  }
+ ]
+}

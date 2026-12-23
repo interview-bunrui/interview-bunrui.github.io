@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>インタビュー回答の分類</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  body { margin: 0; font-family: sans-serif; font-size: 13px; }
+  /* 画面の配置：左（上に分類結果、下に回答一覧）｜境目｜右（AIチャット、モデルを選択） */
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; padding: 0 12px 10px; box-sizing: border-box; }
+  .app { display: flex; flex: 1; min-height: 0; }   /* 窓の高さいっぱい（上のボタンの列を除く） */
+  .left { display: flex; flex-direction: column; min-width: 0; }   /* 幅は applyColumns() で決める */
+  .right { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+
+  /* 左右の境目：ドラッグで左右の比率を変える */
+  .vsplit { width: 12px; flex: none; cursor: col-resize; display: flex; align-items: center; justify-content: center; }
+  .vsplit::after { content: ""; width: 4px; height: 40px; border-radius: 2px; background: #c5cfe0; }
+  .vsplit:hover::after { height: 100%; width: 3px; background: #4472c4; }
+
+  /* 分類結果と回答一覧の境目：ドラッグで上下の比率を変える */
+  .splitter { height: 10px; cursor: row-resize; display: flex; align-items: center; justify-content: center; }
+  .splitter::after { content: ""; width: 40px; height: 4px; border-radius: 2px; background: #c5cfe0; }
+  .splitter:hover::after { width: 100%; height: 3px; background: #4472c4; }
+  .panel { border: 1px solid #2f4f8f; border-radius: 12px; padding: 8px 10px; box-sizing: border-box; }
+
+  /* 分類結果：見出し＋スクロールする領域。グラフは枠の右上に重ねて表示 */
+  .result { position: relative; display: flex; flex-direction: column; overflow: hidden; }   /* 高さは applySplit() で決める */
+  .result-scroll { flex: 1; min-height: 0; overflow: auto; }
+  /* 拡大・縮小：canvas を transform: scale で拡大縮小し、外側の zoom-wrap を見た目の大きさに合わせる（スクロール用） */
+  .zoom-wrap { position: relative; margin: 6px; }
+  .canvas { position: absolute; left: 0; top: 0; transform-origin: top left; }
+  .result-head { display: flex; align-items: center; gap: 8px; }
+
+  /* グラフ：ボタンで表示・非表示 */
+  .graph-btn {
+    margin-left: auto; padding: 3px 10px; border: 1px solid #c5cfe0; border-radius: 6px; background: #fff;
+    color: #2f4f8f; font-size: 12px; cursor: pointer;
+  }
+  .graph-btn:hover { background: #eaf0fc; }
+  .graph-btn.on { background: #4472c4; border-color: #4472c4; color: #fff; }
+  .graph {
+    position: absolute; top: 42px; right: 12px; width: 380px; max-height: calc(100% - 54px); overflow: auto;
+    background: #fff; border: 1px solid #c5cfe0; border-radius: 10px; box-shadow: 0 4px 14px rgba(0, 0, 0, .15);
+    padding: 10px 12px; z-index: 5; font-size: 12px;
+  }
+  .graph h4 { margin: 0 0 8px; font-size: 13px; }
+  .graph-row { display: grid; grid-template-columns: 150px 1fr 32px; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .graph-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .graph-bar { height: 14px; background: #4472c4; border-radius: 3px; min-width: 2px; }
+  .graph-value { text-align: right; color: #444; }
+  .graph-empty { color: #999; }
+
+  /* カテゴリーを作る：ボタンと入力画面 */
+  .new-btn {
+    padding: 3px 10px; border: 1px solid #4472c4; border-radius: 6px; background: #4472c4;
+    color: #fff; font-size: 12px; cursor: pointer;
+  }
+  .new-btn:hover { background: #2f57ad; }
+  .graph-btn { margin-left: 0; }
+  .head-right { margin-left: auto; display: flex; gap: 6px; }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 50;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .modal-bg[hidden] { display: none; }   /* hidden のときは表示しない（display: flex より優先） */
+  .modal {
+    width: 560px; max-height: 90%; background: #fff; border-radius: 12px; padding: 16px 18px;
+    display: flex; flex-direction: column; gap: 10px; box-shadow: 0 8px 30px rgba(0, 0, 0, .25);
+  }
+  .modal h4 { margin: 0; font-size: 15px; }
+  .modal label.field { font-size: 12px; color: #444; display: flex; flex-direction: column; gap: 4px; }
+  .modal input[type="text"] {
+    padding: 7px 10px; border: 1px solid #c5cfe0; border-radius: 8px; font: inherit; font-size: 13px; outline: none;
+  }
+  .modal input[type="text"]:focus { border-color: #4472c4; }
+  .check-list {
+    flex: 1; min-height: 0; overflow-y: auto; border: 1px solid #dde3ee; border-radius: 8px; padding: 6px 8px;
+  }
+  .check-list label { display: flex; gap: 8px; align-items: flex-start; padding: 4px 2px; font-size: 12.5px; cursor: pointer; }
+  .check-list label:hover { background: #f3f6fc; }
+  .modal-msg { color: #c0392b; font-size: 12px; min-height: 16px; }
+  .modal-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  /* 回答一覧の回答を右クリックしたときに出すメニュー */
+  .ctx-menu {
+    position: fixed; z-index: 1000; background: #fff; border: 1px solid #c5cfe0; border-radius: 8px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .18); padding: 4px 0; min-width: 140px;
+  }
+  .ctx-menu[hidden] { display: none; }
+  .ctx-menu button { display: block; width: 100%; text-align: left; border: none; background: none; padding: 7px 14px; font-size: 13px; cursor: pointer; }
+  .ctx-menu button:hover { background: #eef3fb; }
+  /* 回答を編集する画面：1つの欄が1件の回答。欄を増やすと、回答を分けられる */
+  .edit-parts { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; }
+  .edit-part { display: flex; gap: 6px; align-items: flex-start; }
+  .edit-part .part-no { flex: none; width: 22px; padding-top: 7px; font-size: 12px; color: #2f4f8f; font-weight: bold; text-align: right; }
+  .edit-part textarea {
+    flex: 1; min-height: 3.2em; resize: vertical; font: inherit; font-size: 13px; line-height: 1.5;
+    padding: 6px 8px; border: 1px solid #c5cfe0; border-radius: 6px; outline: none; box-sizing: border-box;
+  }
+  .edit-part textarea:focus { border-color: #4472c4; }
+  .edit-part .part-del {
+    flex: none; width: 26px; height: 26px; margin-top: 4px; border: none; border-radius: 50%;
+    background: #f0f2f6; color: #666; font-size: 15px; line-height: 26px; padding: 0; cursor: pointer;
+  }
+  .edit-part .part-del:hover { background: #e3e7ee; color: #c0392b; }
+  .edit-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+  .edit-tools button { padding: 5px 12px; border-radius: 8px; font-size: 12px; cursor: pointer; border: 1px solid #c5cfe0; background: #fff; color: #2f4f8f; }
+  .edit-tools button:hover { background: #eef3fb; }
+  .edit-note { font-size: 11.5px; color: #666; line-height: 1.5; }
+  /* 合体のとき、回答者が違う回答どうしだったら出す警告 */
+  .edit-warn { font-size: 12.5px; color: #a15c00; background: #fff4df; border: 1px solid #f3cf8e; border-radius: 6px; padding: 8px 10px; line-height: 1.5; }
+  .edit-warn[hidden] { display: none; }
+  /* 合体モード：合体させる回答（オレンジの太枠）と、上に出す案内 */
+  .answer.merge-src { outline: 3px solid #ff9800; outline-offset: -3px; }
+  .answer.merge-target-answer { outline: 3px dashed #ff9800; outline-offset: -3px; background: #fff4df; }
+  /* 合体の画面：合体元（ドラッグした回答）はオレンジ、合体先（落とした先の回答）は青で囲む。後ろの回答一覧でも同じ色で囲む */
+  .merge-pair { display: flex; flex-direction: column; gap: 6px; }
+  .merge-pair[hidden] { display: none; }
+  .merge-one { border: 3px solid; border-radius: 8px; padding: 6px 10px; font-size: 13px; line-height: 1.5; }
+  .merge-one .merge-label { font-size: 11.5px; font-weight: bold; margin-right: 6px; }
+  .merge-one.from { border-color: #ff9800; background: #fff8ec; }
+  .merge-one.from .merge-label { color: #c26a00; }
+  .merge-one.to { border-color: #4472c4; background: #eef3fb; }
+  .merge-one.to .merge-label { color: #2f4f8f; }
+  .answer.merge-from-answer { outline: 3px solid #ff9800; outline-offset: -3px; }
+  .answer.merge-to-answer { outline: 3px solid #4472c4; outline-offset: -3px; }
+  /* 合体の画面の後ろの暗い幕の上に、回答一覧の合体元・合体先を同じ位置で写して、暗くならずに見えるようにする（合体の画面より奥） */
+  .merge-spot { position: fixed; margin: 0; pointer-events: none; box-sizing: border-box; }
+  .merge-spot.from { outline: 4px solid #ff9800; outline-offset: -4px; }
+  .merge-spot.to { outline: 4px solid #4472c4; outline-offset: -4px; }
+  #edit-modal .modal { position: relative; z-index: 1; }
+  .merge-banner {
+    display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #7a4a00; background: #fff4df;
+    border: 1px solid #f3cf8e; border-radius: 6px; padding: 6px 10px; margin: 0 0 6px;
+  }
+  .merge-banner[hidden] { display: none; }
+  .merge-banner span { flex: 1; }
+  .merge-banner button { border: 1px solid #e0b46a; background: #fff; border-radius: 6px; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+  .modal-buttons button { padding: 6px 16px; border-radius: 8px; font-size: 13px; cursor: pointer; border: 1px solid #c5cfe0; background: #fff; }
+  .modal-buttons button.primary { background: #4472c4; border-color: #4472c4; color: #fff; }
+  .zoom { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+  .zoom button {
+    width: 24px; height: 24px; border: 1px solid #c5cfe0; border-radius: 6px; background: #fff;
+    color: #2f4f8f; font-size: 15px; line-height: 1; cursor: pointer;
+  }
+  .zoom button:hover { background: #eaf0fc; }
+  .zoom span { min-width: 38px; text-align: center; color: #444; }
+
+  /* 分類結果：Tier表（1行＝1カテゴリー。左端にカテゴリー名のボックス、右に回答のボックスを横に並べる） */
+  /* 行と行のあいだは余白なしで詰める（境目の線は1本。角の丸みは表全体の上下の端だけ） */
+  .tier { display: flex; flex-direction: column; gap: 0; }
+  .row {
+    display: flex; min-height: 54px; background: #f2f2f2;
+    border: 1px solid #2f4f8f; border-radius: 0;
+  }
+  .row + .row { border-top: none; }
+  .row:first-child { border-radius: 6px 6px 0 0; }
+  .row:last-child { border-radius: 0 0 6px 6px; }
+  .row:only-child { border-radius: 6px; }
+  .row:first-child > .category { border-top-left-radius: 5px; }
+  .row:last-child > .category { border-bottom-left-radius: 5px; }
+  /* カテゴリー名のボックス：Tier表の見出しの列。幅は全行同じ、色は行ごとに変える（TIER_COLORS） */
+  .category {
+    position: relative; flex: none; width: var(--label-w, 130px); box-sizing: border-box;   /* 幅は境目のドラッグで変えられる */
+    color: #1f2937; font-weight: bold; font-size: 14px; line-height: 1.35;
+    padding: 8px 26px; text-align: center; word-break: break-all;   /* 左右は×ボタン（22px）の分あける */
+    display: flex; align-items: center; justify-content: center;
+    cursor: grab; user-select: none;
+  }
+  /* カテゴリー名のボックスと回答の部分の境目：左右にドラッグすると、カテゴリー名のボックスの幅（全行同じ）を変えられる */
+  .label-resize {
+    position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; z-index: 2; cursor: col-resize;
+  }
+  .label-resize:hover, body.label-resizing .label-resize { background: rgba(47, 79, 143, .35); }
+  body.label-resizing, body.label-resizing * { cursor: col-resize !important; user-select: none; }
+  /* カテゴリー名の下の「回答 ○件」「回答者 ○人」（1つずつ別の行） */
+  .category .cat-num { display: block; font-size: 11.5px; font-weight: normal; }
+  /* 回答を並べる部分：入りきらなければ折り返し、行が高くなる */
+  .items { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; padding: 6px; }
+  .item {
+    /* 幅と文字の大きさは、回答一覧の回答のボックスに合わせる（render() で --item-w / --item-font を決める） */
+    position: relative; flex: none; width: var(--item-w, 150px); box-sizing: border-box; font-size: var(--item-font, 11px);
+    background: #4472c4; color: #fff; cursor: grab; text-align: center;
+    padding: 4px 24px;   /* 左右は×ボタン（20px）の分あけて、文字が中央に来るようにする */
+    /* 高さは、回答内容2行＋回答者IDの1行の、計3行分で固定（全部の回答のボックスを同じ大きさにする） */
+    line-height: 1.3; height: calc((var(--item-lines, 2) + 1) * 1.3em + 8px);   /* 回答内容の行数（--item-lines）＋回答者IDの1行 */
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }
+  /* 3行以上になる回答は2行目の終わりを「…」で省略（全文はカーソルを合わせると出る拡大表示で見る） */
+  .item-text {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--item-lines, 2);
+    overflow: hidden; word-break: break-all;
+  }
+  /* 行から外す×ボタン：押しやすいように、20px の丸い押せる範囲を取る（カーソルを合わせると丸く色が付く） */
+  .remove {
+    position: absolute; right: 2px; top: 50%; transform: translateY(-50%);
+    width: 20px; height: 20px; padding: 0; border: none; border-radius: 50%;
+    background: rgba(255, 255, 255, .15); color: #fff; font-size: 14px; line-height: 20px; text-align: center; cursor: pointer;
+  }
+  .remove:hover { background: rgba(255, 255, 255, .35); color: #ffd54f; }
+  /* 回答のボックスの右下のつまみ：ドラッグで全部の回答のボックスの大きさをまとめて変える（カーソルを合わせたときだけ出す） */
+  .item-resize {
+    position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; opacity: 0;
+    background: linear-gradient(135deg, transparent 50%, rgba(255, 255, 255, .85) 50%);
+  }
+  /* 右の端：幅だけ変える。下の端：高さ（回答内容を何行まで出すか）だけ変える */
+  .item-resize.w {
+    right: -3px; bottom: 12px; top: 0; width: 6px; height: auto; cursor: ew-resize; background: none; opacity: 1; z-index: 1;
+  }
+  .item-resize.h {
+    bottom: -3px; right: 12px; left: 0; width: auto; height: 6px; cursor: ns-resize; background: none; opacity: 1; z-index: 1;
+  }
+  .item-resize.w:hover, .item-resize.h:hover { background: rgba(255, 213, 79, .8); }
+  .item:hover .item-resize.both, body.item-resizing .item-resize.both { opacity: 1; }
+  body.item-resizing, body.item-resizing * { user-select: none; }
+  body.item-resizing.both, body.item-resizing.both * { cursor: nwse-resize !important; }
+  body.item-resizing.w, body.item-resizing.w * { cursor: ew-resize !important; }
+  body.item-resizing.h, body.item-resizing.h * { cursor: ns-resize !important; }
+  /* 回答のボックスにカーソルを合わせたときに出す、回答内容の拡大表示 */
+  .tip {
+    position: fixed; z-index: 100; max-width: 320px; padding: 8px 12px; pointer-events: none;
+    background: #fff; color: #1f2937; border: 1px solid #c5cfe0; border-radius: 8px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .18); font-size: 14px; line-height: 1.5;
+    white-space: pre-line;   /* 回答内容と回答者IDを、改行して別の行に出す */
+  }
+  .tip[hidden] { display: none; }
+  /* カテゴリー（行）を削除する×ボタン：カテゴリー名のボックスの右上 */
+  .delete-box {   /* 押しやすいように、22px の丸い押せる範囲を取る */
+    position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; padding: 0; border: none; border-radius: 50%;
+    background: rgba(255, 255, 255, .45); color: rgba(0, 0, 0, .6); font-size: 15px; line-height: 22px; text-align: center; cursor: pointer;
+  }
+  .delete-box:hover { background: rgba(0, 0, 0, .15); color: #000; }
+  .tier-empty { color: #888; text-align: center; padding: 40px 10px; line-height: 1.7; }
+
+  /* 回答をドラッグしているときの移動先・追加先の行 */
+  .row.drop-target { border-color: #2e9d5b; background: #e6f5ec; box-shadow: 0 0 0 2px rgba(46, 157, 91, .35); }
+  /* 行を重ねたときの合体先 */
+  .row.merge-target { outline: 3px dashed #ff9800; outline-offset: -2px; }
+  /* 行をほかの行のカテゴリー名に重ねると入れ替え（青の点線）、回答の部分に重ねると合体（オレンジの点線） */
+  .row.swap-target { outline: 3px dashed #4472c4; outline-offset: -2px; }
+  /* ドラッグ中に、入る位置を示す線 */
+  .marker { position: fixed; z-index: 60; background: #2e9d5b; border-radius: 2px; pointer-events: none; }
+  .marker[hidden] { display: none; }
+
+  /* 回答一覧 */
+  .list { display: flex; flex-direction: column; }   /* 高さは applySplit() で決める */
+  .list-grid { flex: 1; min-height: 0; display: grid; gap: 4px; }
+  /* 件数が多いときは、ボックスの大きさを読める大きさに固定して、枠の中を縦にスクロールする */
+  .list-grid.scroll { overflow-y: auto; align-content: start; padding-right: 4px; }
+  .answer { background: #4472c4; color: #fff; padding: 2px 6px; line-height: 1.3; overflow: hidden; cursor: grab; text-align: center;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; }  /* 上下も中央揃え */
+  /* 回答のボックスの回答者ID「回答者 ○」（回答内容の下の行） */
+  .card-num { display: block; opacity: .85; white-space: nowrap; }
+
+  /* 行で使われている回数で色を分ける（回答一覧と凡例） */
+  .used0 { background: #fff; color: #2f4f8f; box-shadow: inset 0 0 0 1px #4472c4; }   /* まだ使われていない */
+  .used1 { background: #4472c4; color: #fff; }                                          /* 1回使われている */
+  .used2 { background: #1f3a73; color: #fff; }                                          /* 2回以上使われている */
+
+  /* 凡例と並び替え */
+  .list-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px; }
+  .list-tools h3 { margin: 0 8px 0 0; }
+  .legend { padding: 2px 5px; border-radius: 3px; white-space: nowrap; }
+  .empty-msg { grid-column: 1 / -1; grid-row: 1 / -1; color: #888; display: flex; align-items: center; justify-content: center; }
+  .list-tools select { font-size: 11px; }
+  .order-reset { font-size: 11px; padding: 1px 8px; border: 1px solid #c5cfe0; border-radius: 5px; background: #fff; color: #2f4f8f; cursor: pointer; }
+  .order-reset:hover { background: #eaf0fc; }
+  /* 回答一覧の並べ替え：入れ替える相手の回答 */
+  .answer.swap-target { outline: 3px solid #2e9d5b; outline-offset: 1px; z-index: 1; }
+
+  /* カーソルを合わせた回答と同じ回答（別の行・回答一覧）を目立たせる */
+  .same { outline: 3px solid #ff9800; outline-offset: 1px; z-index: 1; }
+
+  h3 { margin: 0 0 4px; font-size: 15px; }
+
+  /* AIチャット：上にやり取り、下に入力欄 */
+  .chat { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+  .chat h3 { padding: 8px 10px 0; }
+  /* 入力欄：会話・作成・移動などを、ここ 1 つで受け付ける */
+  .input-area { border-top: 1px solid #dde3ee; padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 5px; }
+  .msg-wrap { display: flex; flex-direction: column; max-width: 90%; }
+  .msg-wrap.user { align-self: flex-end; align-items: flex-end; }
+  .msg-wrap.assistant { align-self: flex-start; align-items: flex-start; }
+  .msg-wrap .msg { max-width: 100%; }
+  /* 分ける表があるメッセージは、チャット欄の幅いっぱいに使う（列が多くても、表の中で横にスクロールできる） */
+  .msg-wrap.wide, .msg-wrap.wide .msg { max-width: 100%; width: 100%; }
+  .msg-wrap.wide .bubble { flex: 1; }
+  /* 提案カード */
+  .cards { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  .card { display: flex; gap: 8px; align-items: flex-start; background: #fff; border: 1px solid #dde3ee;
+          border-radius: 8px; padding: 6px 8px; cursor: pointer; }
+  .card input { margin-top: 3px; }
+  .card .desc { font-size: 12.5px; line-height: 1.5; }
+  .card .reason { font-size: 11.5px; color: #777; margin-top: 2px; }
+  .card-buttons { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; }
+  .card-buttons button { white-space: nowrap; padding: 5px 12px; border-radius: 8px; font-size: 12px; cursor: pointer;
+                         border: 1px solid #c5cfe0; background: #fff; }
+  .card-buttons button.primary { background: #4472c4; border-color: #4472c4; color: #fff; }
+  .card-buttons button.primary:focus { outline: 3px solid rgba(68, 114, 196, .35); outline-offset: 1px; }   /* Enter で押されるボタン */
+  .result-line { font-size: 11.5px; color: #2e7d4f; margin-top: 4px; }
+  /* 候補カード：カテゴリーごとのまとまり（複数のカテゴリーをまとめて作るとき） */
+  .group { display: flex; flex-direction: column; gap: 4px; }
+  .group-head { display: flex; gap: 8px; align-items: center; font-size: 12.5px; font-weight: bold; color: #2f4f8f; }
+  .group-head .toggle { margin-left: auto; border: none; background: none; color: #4472c4; font-size: 11.5px; cursor: pointer; }
+  .group-items { display: flex; flex-direction: column; gap: 4px; padding-left: 14px; }
+  .group-items[hidden] { display: none; }
+  .group.off .group-items { opacity: .45; }
+  /* カテゴリー名の案：「名前（○人）」と「回答を見る」ボタン、押すと開く回答の一覧 */
+  .name-list { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; white-space: normal; }
+  .name-head { display: flex; align-items: center; gap: 6px; }
+  .name-head .toggle { margin-left: auto; flex: none; border: none; background: none; color: #4472c4; font-size: 11.5px; cursor: pointer; }
+  .name-items { margin: 0 0 4px 12px; padding: 4px 8px; background: #fff; border: 1px solid #dde3ee; border-radius: 6px;
+                font-size: 12px; line-height: 1.5; max-height: 180px; overflow-y: auto; }
+  .name-items[hidden] { display: none; }
+  /* 対話で挙げた回答の一覧（文と件数はシステムが出す） */
+  .answer-list { margin-top: 6px; padding: 4px 8px; background: #fff; border: 1px solid #dde3ee; border-radius: 6px;
+                 font-size: 12.5px; line-height: 1.6; white-space: normal; }
+  .answer-list-head { font-size: 11.5px; color: #2f4f8f; font-weight: bold; }
+  .answer-list .answer-link { cursor: help; }
+  .answer-list .answer-link:hover { background: #fff3e0; }
+  .card .reason.assigned { color: #b26a00; }
+  .card.done { cursor: default; background: #f8f9fb; }
+  .card .reason.added { color: #2e7d4f; }
+  /* 候補のカードどうしのすき間をなくして、1 つの表のようにつなげる（枠は 1 本に重ねる。角は一番上と一番下だけ丸める） */
+  .cand-list { gap: 0 !important; }
+  .cand-list > .card { border-radius: 0; }
+  .cand-list > .card + .card { margin-top: -1px; }
+  .cand-list > .card:first-of-type { border-top-left-radius: 8px; border-top-right-radius: 8px; }
+  .cand-list > .card:last-of-type { border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }
+  .cand-list > .card.same, .cand-list > .card:hover { z-index: 1; }   /* 目立たせた枠が、となりのカードに隠れないように */
+  .cand-list > .cand-drop-zone { margin-top: 6px; }
+  /* 作成ボタンのすぐ上に出す、作るカテゴリー名 */
+  /* いくつかに分けたとき：回答ごとに、入れる先をラジオボタンで選ぶ表 */
+  .split-wrap { margin-top: 8px; overflow-x: auto; background: #fff; border: 1px solid #dde3ee; border-radius: 6px; }
+  .split-table { border-collapse: collapse; width: 100%; font-size: 12px; white-space: normal; }
+  .split-table th, .split-table td { border: 1px solid #dde3ee; padding: 4px 4px; }
+  .split-table tr:first-child th { border-top: none; }
+  .split-table tr > :first-child { border-left: none; }
+  .split-table tr > :last-child { border-right: none; }
+  .split-table tr:last-child td { border-bottom: none; }
+  .split-table th { background: #f3f6fb; color: #2f4f8f; font-weight: bold; text-align: center; min-width: 40px; font-size: 11px; word-break: break-all; }
+  .split-table th .count { display: block; font-weight: normal; color: #666; font-size: 11px; }
+  .split-table th.other { color: #b26a00; }
+  .split-table td.radio { text-align: center; cursor: pointer; }
+  .split-table td.answer-cell { line-height: 1.5; min-width: 110px; padding-left: 6px; }
+  .split-buttons-wrap { flex-wrap: wrap; }
+  .split-buttons-wrap button { white-space: normal; text-align: center; }
+  .split-table .assigned { color: #b26a00; font-size: 11px; }
+  .split-table tr.same td { background: #fff3e0; }
+  .split-table.done td.radio { cursor: default; }
+  .create-label { margin-top: 8px; text-align: right; color: #2f57ad; font-weight: bold; font-size: 13px; }
+  /* AIチャットに出てきた回答（カーソルを合わせると、回答一覧の同じ回答を目立たせる） */
+  .answer-text { text-decoration: underline dotted #4472c4; text-underline-offset: 3px; cursor: help; }
+  .answer-text:hover, .name-items .answer-link:hover { background: #fff3e0; }
+  .card.answer-link:hover { border-color: #ff9800; }   /* あとから足した回答 */
+  /* 回答一覧の回答を候補に足すとき、足す先（候補の一覧・カテゴリー）を緑にする */
+  .cards.drop-target, .group.drop-target { outline: 2px solid #2e9d5b; background: #e6f5ec; border-radius: 8px; }
+  /* 候補に回答を足す場所（点線の枠）。回答一覧の回答をドラッグしている間は、足せる候補ごと点線で目立たせる */
+  .cand-drop-zone { border: 1.5px dashed #9bb7e0; border-radius: 8px; padding: 6px 8px; font-size: 11.5px; color: #4472c4;
+                    text-align: center; background: #f7faff; }
+  body.dragging-answer .cand-target { outline: 2px dashed #2e9d5b; outline-offset: 2px; border-radius: 8px; }
+  body.dragging-answer .cand-drop-zone { border-color: #2e9d5b; color: #2e7d4f; background: #eef8f1; }
+  /* 候補から消す×（チェックとは別。カードの右側） */
+  .card { position: relative; padding-right: 36px; }
+  /* 押しやすいように、26px の丸い押せる範囲を取り、カードの縦の真ん中に置く */
+  .remove-cand { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; padding: 0;
+                 border: none; border-radius: 50%; background: #f2f4f8; color: #888; font-size: 16px; line-height: 26px;
+                 text-align: center; cursor: pointer; }
+  .remove-cand:hover { color: #c0392b; background: #fdecea; }   /* 作成・中止のあとの候補（採用した回答にだけチェック） */
+  .card.done input:not(:checked) + div { color: #999; }   /* ほかのカテゴリーに割当済の回答 */
+  .messages { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { display: flex; gap: 6px; align-items: flex-end; max-width: 90%; }
+  .msg.user { align-self: flex-end; }
+  .msg.assistant { align-self: flex-start; }
+  .bubble { min-width: 0; padding: 8px 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
+  .msg.user .bubble { background: #4472c4; color: #fff; border-radius: 14px 14px 4px 14px; }
+  .msg.assistant .bubble { background: #f2f2f2; color: #222; border-radius: 14px 14px 14px 4px; }
+  .avatar {
+    flex: none; width: 26px; height: 26px; border-radius: 50%; background: #1f3a73; color: #fff;
+    font-size: 10px; font-weight: bold; display: flex; align-items: center; justify-content: center;
+  }
+  .chat-empty { margin: auto; color: #999; text-align: center; line-height: 1.7; }
+  .hints { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  .hint { border: 1px solid #c5cfe0; background: #fff; color: #2f4f8f; border-radius: 16px; padding: 5px 11px;
+          font-size: 12px; cursor: pointer; }
+  .hint:hover { background: #eaf0fc; border-color: #4472c4; }
+  .hints.small { justify-content: flex-start; gap: 4px; }
+  .hints.small .hint { padding: 2px 8px; font-size: 11px; }
+  /* 返事を待っている間の「…」 */
+  .typing span { display: inline-block; width: 6px; height: 6px; margin: 0 2px; border-radius: 50%; background: #999;
+                 animation: blink 1.2s infinite; }
+  .typing span:nth-child(2) { animation-delay: .2s; }
+  .typing span:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+
+  .chat-input { display: flex; gap: 6px; align-items: flex-end; }
+  .chat-input textarea {
+    flex: 1; resize: none; border: 1px solid #c5cfe0; border-radius: 18px; padding: 8px 12px;
+    font: inherit; line-height: 1.4; outline: none;
+    /* 改行すると縦に伸びる（fitInput）。高さは 4 行分まで（4 行 ＋ 上下の余白 16px ＋ 枠 2px）。それより長いときは中をスクロール */
+    max-height: calc(4 * 1.4em + 18px);
+    box-sizing: border-box;   /* 高さに枠と余白も含める（fitInput で高さを正しく合わせるため） */
+  }
+  .chat-input textarea:focus { border-color: #4472c4; }
+  .chat-input button {
+    flex: none; width: 34px; height: 34px; border-radius: 50%; border: none; background: #4472c4; color: #fff;
+    font-size: 16px; cursor: pointer;
+  }
+  .chat-input button:disabled { background: #c5cfe0; cursor: default; }
+
+  /* モデルを選択 */
+  .model { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  .model select { padding: 6px 8px; border: 1px solid #c5cfe0; border-radius: 8px; font: inherit; }
+  .key-row { display: flex; gap: 6px; }
+  .key-row input {
+    flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #c5cfe0; border-radius: 8px; font: inherit; outline: none;
+  }
+  .key-row input:focus { border-color: #4472c4; }
+  .key-row button {
+    flex: none; padding: 6px 12px; border: none; border-radius: 8px; background: #4472c4; color: #fff;
+    font: inherit; cursor: pointer;
+  }
+  .key-row[hidden], .key-row button[hidden] { display: none; }
+  .key-row button.sub { background: #fff; color: #444; border: 1px solid #c5cfe0; }
+  .key-current {
+    flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #dde3ee; border-radius: 8px; background: #f5f7fb;
+    font-size: 12px; color: #444; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .key-status { font-size: 11.5px; color: #666; margin-bottom: 4px; }
+  .key-status.ok { color: #2e7d4f; }
+  .key-status.error { color: #c0392b; }
+  [contenteditable="true"] { background: #fff; color: #000; outline: 2px solid #4472c4; user-select: text; cursor: text; }
+  /* 一番上のボタンの列：使う順に「Excel を読み込む」「Excel に出力」、その右に、押すと作業が消える「分類をやり直す」「初期状態に戻す」 */
+  .topbar[hidden] { display: none; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 10px 0 8px; flex: none; }
+  .topbar button {
+    padding: 6px 14px; border: 1px solid #c5cfe0; border-radius: 8px; background: #fff; color: #1f2d4d;
+    font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .topbar button:hover { background: #eaf0fc; border-color: #4472c4; }
+  .topbar .gap { width: 14px; }
+  .top-msg { margin-left: 8px; font-size: 12.5px; color: #c0392b; }
+  /* 確かめる画面・読み込む画面 */
+  .dlg .modal { width: 620px; }
+  .dlg.wide .modal { width: 820px; }
+  .dlg p { margin: 0; line-height: 1.6; }
+  .dlg .warnbox { background: #fff8e6; border: 1px solid #f0c36d; border-radius: 8px; padding: 10px 12px; line-height: 1.6; }
+  .dlg .redbox { background: #fdecea; border: 2px solid #d93025; border-radius: 8px; padding: 10px 14px; line-height: 1.7; color: #8a1c13; }
+  .dlg .redbox b { color: #b3261e; }
+  .dlg .errbox { background: #fdecea; border: 1px solid #e3a59f; border-radius: 8px; padding: 10px 12px; color: #8a1c13; line-height: 1.6; }
+  .dlg .errbox ul { margin: 6px 0 0; padding-left: 20px; }
+  .dlg img { max-width: 100%; border: 1px solid #dde3ee; border-radius: 6px; }
+  .dlg table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .dlg th, .dlg td { border: 1px solid #dde3ee; padding: 5px 8px; text-align: left; vertical-align: top; }
+  .dlg th { background: #f3f6fc; white-space: nowrap; }
+  .dlg td.t { word-break: break-all; }
+  .dlg .modal-buttons button { min-width: 120px; }
+  .dlg .modal-buttons button.danger { background: #d93025; border-color: #d93025; color: #fff; }
+  /* お知らせ（右下に数秒出す） */
+  .toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 90; }
+  .toast-one {
+    max-width: 460px; background: #1f2d4d; color: #fff; border-radius: 8px; padding: 10px 14px; font-size: 13px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .2); word-break: break-all; line-height: 1.5;
+  }
+  /* パネルの見出し：ドラッグして別の窓に分ける・合体する */
+  .panel-grip { cursor: grab; user-select: none; }
+  .panel-grip::before { content: "⠿"; color: #9aa7bf; margin-right: 5px; font-weight: normal; }
+  .panel-grip:hover::before { color: #4472c4; }
+  .panel[hidden], .left[hidden], .right[hidden], .vsplit[hidden], .splitter[hidden] { display: none !important; }
+  .app { position: relative; }
+  .app-empty { margin: auto; color: #667; font-size: 14px; text-align: center; line-height: 1.8; max-width: 520px; }
+  .app-empty[hidden] { display: none; }
+  .dock-hint {
+    position: fixed; inset: 8px; z-index: 80; border: 3px dashed #4472c4; border-radius: 14px; background: rgba(68, 114, 196, .10);
+    display: flex; align-items: center; justify-content: center; pointer-events: none;
+  }
+  .dock-hint[hidden] { display: none; }
+  .dock-hint span { background: #4472c4; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 15px; }
+  .key-save { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: #555; margin: 2px 0 4px; font-weight: normal; }
+  .key-save[hidden] { display: none; }
+  .panel-pop { margin-left: 8px; font-weight: normal; vertical-align: 1px; padding: 1px 7px; font-size: 12px; border: 1px solid #c5cfe0; border-radius: 6px; background: #fff; color: #1f2d4d; cursor: pointer; }
+  .panel-pop:hover { background: #eaf0fc; border-color: #4472c4; }
+  .panel-pop[hidden] { display: none; }
+  .blocker { position: fixed; inset: 0; z-index: 200; background: rgba(255,255,255,.96); display: flex; align-items: center; justify-content: center; }
+  .blocker[hidden] { display: none; }
+  .blocker-box { max-width: 560px; text-align: center; line-height: 1.8; font-size: 14px; color: #1f2d4d; }
+  .blocker-box button { margin-top: 12px; padding: 6px 18px; border-radius: 8px; border: 1px solid #4472c4; background: #4472c4; color: #fff; font: inherit; cursor: pointer; }
+  .blocker-box button[hidden] { display: none; }
+  .busy { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 95; background: #1f2d4d; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; }
+  .busy[hidden] { display: none; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <button id="btn-import" title="Excel ファイルの回答を読み込んで、新しく分類を始めます">Excel を読み込む</button>
+    <button id="btn-export" title="保存先を選んで、1枚目に回答ごとのカテゴリー名、2枚目にカテゴリーごとの回答者を書いた Excel ファイルを作ります">Excel に出力</button>
+    <span class="gap"></span>
+    <button id="btn-save-work" title="今の作業（回答・分類結果・AIチャットなど）を1つのファイルに保存します。別のPCやブラウザーで続きをするときや、控えを残すときに使います">作業を保存</button>
+    <button id="btn-open-work" title="「作業を保存」で保存したファイルを開いて、その続きから始めます">作業を開く</button>
+    <span class="gap"></span>
+    <button id="btn-reset" title="読み込んだ回答はそのままで、分類結果などを消して最初の状態に戻します">分類をやり直す</button>
+    <button id="btn-clear" title="読み込んだ回答も消して、アプリを使い始めたときの状態（回答なし）に戻します">初期状態に戻す</button>
+    <span class="top-msg" id="top-msg"></span>
+  </div>
+  <div class="modal-bg dlg" id="dlg-confirm" hidden>
+    <div class="modal">
+      <h4 id="confirm-title"></h4>
+      <div class="warnbox" id="confirm-warn"></div>
+      <p>消したあとも、しばらくは Ctrl + Z で元に戻せます（分類結果の中を押してから Ctrl + Z）。ページを閉じると、戻せなくなります。</p>
+      <div class="modal-buttons">
+        <button id="confirm-cancel">やめる</button>
+        <button class="primary" id="confirm-ok"></button>
+      </div>
+    </div>
+  </div>
+  <div class="modal-bg dlg wide" id="dlg-import-error" hidden>
+    <div class="modal" style="overflow-y: auto;">
+      <h4>Excel を読み込む</h4>
+      <div class="errbox" id="import-errors"></div>
+      <p>1枚目のシートの <b>A列に回答ID、B列に回答者ID、C列に回答</b> を書いた Excel ファイル（.xlsx）にしてから、もう一度選んでください。</p>
+      <img src="images/excel_format.png" alt="読み込める Excel の形">
+      <div class="modal-buttons">
+        <button id="import-error-close">閉じる</button>
+        <button class="primary" id="import-error-again">ファイルを選び直す</button>
+      </div>
+    </div>
+  </div>
+  <div class="modal-bg dlg wide" id="dlg-warn" hidden>
+    <div class="modal" style="overflow-y: auto;">
+      <h4>個人情報についての注意</h4>
+      <div class="redbox">
+        <b>読み込んだ回答者IDと回答は、AIチャットを使うと AI（Google の Gemini）に送られます。</b><br>
+        本名など個人が分かる情報が含まれていると、その情報が外部に流出するおそれがあります。絶対に含まないでください。<br>
+        B列の回答者IDは「01」「02」のような記号にし、回答にも個人が分かる情報を書かないでください。
+      </div>
+      <p id="warn-summary"></p>
+      <table><thead><tr><th>回答ID</th><th>回答者ID</th><th>回答</th></tr></thead><tbody id="warn-rows"></tbody></table>
+      <div class="modal-buttons">
+        <button id="warn-cancel">やめる</button>
+        <button class="primary" id="warn-ok">この内容で読み込む</button>
+      </div>
+    </div>
+  </div>
+  <div class="toasts" id="toasts"></div>
+  <input type="file" id="file-excel" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+  <input type="file" id="file-work" accept=".json,application/json" hidden>
+  <div class="modal-bg dlg" id="dlg-open-work" hidden>
+    <div class="modal">
+      <h4>作業を開きますか？</h4>
+      <div class="warnbox" id="open-work-warn"></div>
+      <p>開いたあとも、しばらくは Ctrl + Z で元に戻せます（分類結果の中を押してから Ctrl + Z）。ページを閉じると、戻せなくなります。</p>
+      <div class="modal-buttons">
+        <button id="open-work-cancel">やめる</button>
+        <button class="primary" id="open-work-ok">開く</button>
+      </div>
+    </div>
+  </div>
+  <div class="blocker" id="blocker" hidden>
+    <div class="blocker-box">
+      <p id="blocker-text"></p>
+      <button class="primary" id="blocker-take" hidden>このタブで使う</button>
+    </div>
+  </div>
+  <div class="busy" id="busy" hidden></div>
+  <div class="tip" id="tip" hidden></div>
+  <div class="marker" id="marker" hidden></div>
+  <!-- カテゴリーを作る画面（ふだんは隠しておく） -->
+  <div class="modal-bg" id="new-modal" hidden>
+    <div class="modal">
+      <h4>カテゴリーを作る</h4>
+      <label class="field">カテゴリー名
+        <input type="text" id="new-name" placeholder="例：働き方の満足度">
+      </label>
+      <div style="font-size: 12px; color: #444;">入れる回答（チェックしたものが行に入ります）</div>
+      <div class="check-list" id="new-list"></div>
+      <div class="modal-msg" id="new-msg"></div>
+      <div class="modal-buttons">
+        <button id="new-cancel">キャンセル</button>
+        <button class="primary" id="new-ok">作成</button>
+      </div>
+    </div>
+  </div>
+  <!-- 回答一覧の回答を右クリックしたときのメニュー -->
+  <div class="ctx-menu" id="ctx-menu" hidden>
+    <button id="ctx-edit">回答を編集</button>
+    <button id="ctx-merge">他の回答と合体</button>
+  </div>
+  <!-- 回答を編集する画面（ふだんは隠しておく） -->
+  <div class="modal-bg" id="edit-modal" hidden>
+    <div class="modal">
+      <h4><span id="edit-title">回答を編集</span> <span id="edit-who" style="font-weight: normal; font-size: 12px; color: #666;"></span></h4>
+      <div class="merge-pair" id="merge-pair" hidden>
+        <div class="merge-one to"><span class="merge-label">合体先</span><span id="merge-to-text"></span></div>
+        <div class="merge-one from"><span class="merge-label">合体元</span><span id="merge-from-text"></span></div>
+      </div>
+      <div class="edit-parts" id="edit-parts"></div>
+      <div class="edit-tools">
+        <button id="edit-add">＋ 欄を追加</button>
+      </div>
+      <div class="edit-warn" id="edit-warn" hidden></div>
+      <div class="edit-note" id="edit-note">欄を2つ以上にすると、回答を分けられます。分けた回答は同じ回答者の回答として、元の回答のすぐ後ろに入ります（元の回答が入っているカテゴリーにも入ります）。</div>
+      <div class="modal-msg" id="edit-msg"></div>
+      <div class="modal-buttons">
+        <button id="edit-cancel">キャンセル</button>
+        <button class="primary" id="edit-ok">保存</button>
+      </div>
+    </div>
+  </div>
+  <div class="app" id="app">
+  <div class="app-empty" id="app-empty" hidden>すべてのパネルを別の窓に分けています。分けた窓の見出しをこの窓へドラッグするか、分けた窓を閉じると、ここに戻ります。</div>
+  <div class="dock-hint" id="dock-hint" hidden><span></span></div>
+  <div class="left" id="left">
+    <div class="panel result">
+      <div class="result-head">
+        <h3>分類結果</h3>
+        <div class="zoom">
+          <button id="zoom-out" title="縮小（分類結果の中を押したあと Ctrl + -）">－</button>
+          <span id="zoom-label">100%</span>
+          <button id="zoom-in" title="拡大（分類結果の中を押したあと Ctrl + +）">＋</button>
+        </div>
+        <div class="head-right">
+          <button class="new-btn" id="new-btn" title="名前と回答を選んで、カテゴリー（行）を作る">＋ カテゴリーを作る</button>
+          <button class="graph-btn" id="graph-btn" title="カテゴリーごとの回答の件数のグラフを表示・非表示">グラフ</button>
+        </div>
+      </div>
+      <div class="result-scroll" id="result-scroll">
+        <div class="zoom-wrap" id="zoom-wrap"><div class="canvas" id="canvas"></div></div>
+      </div>
+      <div class="graph" id="graph" hidden></div>
+    </div>
+    <div class="splitter" id="hsplit" title="ドラッグで分類結果と回答一覧の高さの比率を変える"></div>
+    <div class="panel list">
+      <div class="list-tools">
+        <h3>回答一覧</h3>
+        <span class="legend used0">未使用</span>
+        <span class="legend used1">1回使用</span>
+        <span class="legend used2">2回以上</span>
+        <button class="order-reset" id="order-reset" title="回答一覧の並びを、回答の番号の順に戻す" style="margin-left: auto;">番号順に戻す</button>
+        <select id="filter">
+          <option value="all">すべて表示</option>
+          <option value="0">未使用のみ</option>
+          <option value="1">1回使用のみ</option>
+          <option value="2">2回以上のみ</option>
+        </select>
+      </div>
+      <div class="merge-banner" id="merge-banner" hidden><span></span><button id="merge-cancel">やめる</button></div>
+      <div class="list-grid" id="list"></div>
+    </div>
+  </div>
+
+  <div class="vsplit" id="vsplit" title="ドラッグで左右の比率を変える"></div>
+
+  <div class="right">
+    <div class="panel chat">
+      <h3>AIチャット</h3>
+      <div class="messages" id="messages"></div>
+      <div class="input-area">
+        <div class="chat-input">
+          <textarea id="chat-text" rows="1" placeholder="メッセージを入力"></textarea>
+          <button id="chat-send" title="送信">↑</button>
+        </div>
+      </div>
+    </div>
+    <div class="model">
+      <label for="api-key">Gemini APIキー</label>
+      <!-- 使っているキーがあるとき：末尾4文字と「変更」ボタン -->
+      <div class="key-row" id="key-saved-row">
+        <span class="key-current" id="key-current"></span>
+        <button id="api-change">変更</button>
+        <button id="api-forget" class="sub" title="このブラウザーに保存したAPIキーを消して、接続を切ります">消す</button>
+      </div>
+      <!-- キーが無いとき・「変更」を押したとき：入力欄 -->
+      <div class="key-row" id="key-input-row">
+        <input type="password" id="api-key" placeholder="APIキーを貼り付けて「接続」" autocomplete="off">
+        <button id="api-connect">接続</button>
+        <button id="api-cancel" class="sub">キャンセル</button>
+      </div>
+      <label class="key-save" id="key-save-row"><input type="checkbox" id="api-save" checked> このブラウザーに保存する（次から自動で接続）</label>
+      <div class="key-status" id="key-status"></div>
+      <label for="model">モデルを選択</label>
+      <select id="model"></select>
+    </div>
+  </div>
+  </div>
+
+<script src="lib/exceljs.min.js"></script>
+<script src="js/bridge.js"></script>
+<script src="js/board.js"></script>
+<script src="js/host.js"></script>
+<script type="module" src="js/app/core.js"></script>
+</body>
+</html>

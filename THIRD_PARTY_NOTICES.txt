@@ -1,0 +1,14 @@
+このサイトで使っているもの
+
+1. Ruri v3 130m（model/ruri-v3-130m）
+   作成：名古屋大学 笹野研究室（cl-nagoya）  https://huggingface.co/cl-nagoya/ruri-v3-130m
+   ライセンス：Apache License 2.0  https://www.apache.org/licenses/LICENSE-2.0
+   変更点：ONNX 形式に変換し、重みを fp16 にして保存した（計算は fp32）。配信のため12のファイルに分けた。
+
+2. ONNX Runtime Web（lib/ort）
+   作成：Microsoft Corporation  https://github.com/microsoft/onnxruntime
+   ライセンス：MIT License
+
+3. ExcelJS（lib/exceljs.min.js）
+   作成：Guyon Roche ほか  https://github.com/exceljs/exceljs
+   ライセンス：MIT License（lib/exceljs.LICENSE）
